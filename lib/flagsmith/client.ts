@@ -68,42 +68,6 @@ export async function initFlagsmith(participantId: string, sessionConfig?: Exper
     // Resolve the multivariate variant string.
     const rawValue = experimentFlag?.value ?? flagsmith.getValue(STRATEGY_FLAG_NAME);
 
-    // If the experiment has ended or flag has no active experiment (e.g. rolled out variant post-experiment):
-    // Enter post-experiment mode: serve the shipped strategy without counting as an experiment exposure.
-    const validVariant = rawValue === 'severity_only' || rawValue === 'spatial_impact';
-    const noActiveExperiment =
-      experimentFlag != null &&
-      (experimentFlag.experiment == null || experimentFlag.experiment?.inExperiment === false);
-
-    if (validVariant && noActiveExperiment) {
-      const variant: ExperimentVariant = rawValue;
-      let configValue: unknown = sessionConfig ?? null;
-      if (!sessionConfig) try {
-        const rawConfig = flagsmith.getValue(MODEL_CONFIG_FLAG_NAME);
-        configValue = typeof rawConfig === 'string' ? JSON.parse(rawConfig) : rawConfig;
-      } catch {}
-      const configResult = validateRemoteConfig(configValue, variant);
-      console.log(`[Flagsmith] experiment_ended: variant=${variant}, serving shipped strategy post-experiment.`);
-      return {
-        variant,
-        source: 'flagsmith_remote',
-        flagsmith_exposure_recorded: false,
-        controlState: 'experiment_ended',
-        remoteConfig: configResult.config,
-      };
-    }
-
-    // If the flag exists but inExperiment is false, the participant is outside the traffic allocation.
-    if (experimentFlag != null && experimentFlag.experiment?.inExperiment === false) {
-      console.warn('[Flagsmith] Participant not enrolled in experiment traffic allocation.');
-      return {
-        variant: 'severity_only', // placeholder, must not be used
-        source: 'deterministic_fallback',
-        flagsmith_exposure_recorded: false,
-        controlState: 'experiment_not_enrolled',
-      };
-    }
-
     // Any value other than the two known variants is a configuration error — fail closed.
     if (rawValue !== 'severity_only' && rawValue !== 'spatial_impact') {
       console.error(`[Flagsmith] Unrecognised variant value "${String(rawValue)}" — invalid_configuration.`);
@@ -133,6 +97,22 @@ export async function initFlagsmith(participantId: string, sessionConfig?: Exper
         source: 'deterministic_fallback',
         flagsmith_exposure_recorded: false,
         controlState: 'invalid_configuration',
+      };
+    }
+
+    // When the strategy flag value is 'severity_only' or 'spatial_impact' and
+    // flag.experiment?.inExperiment is not true (including when experiment is undefined/null),
+    // return controlState 'experiment_ended'. Never return 'experiment_active' unless inExperiment === true.
+    const isInExperiment = Boolean(experimentFlag?.experiment?.inExperiment);
+
+    if (!isInExperiment) {
+      console.log(`[Flagsmith] experiment_ended: variant=${variant}, serving shipped strategy post-experiment.`);
+      return {
+        variant,
+        source: 'flagsmith_remote',
+        flagsmith_exposure_recorded: false,
+        controlState: 'experiment_ended',
+        remoteConfig: configResult.config,
       };
     }
 
